@@ -2,7 +2,7 @@ name: activity
 
 on:
   schedule:
-    - cron: "17 5 * * *"
+    - cron: "17 */6 * * *"  # every 6 h; GitHub may start a scheduled run late under load
   workflow_dispatch:
 
 permissions:
