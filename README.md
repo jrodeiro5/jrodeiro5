@@ -10,7 +10,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/stats-dark.svg" />
-  <img alt="GitHub activity: 6,231 contributions since April 2024, 88% in private repositories. Languages: Python 30%, HTML 17%, nesC 16%." src="assets/stats-light.svg" width="100%" />
+  <img alt="GitHub activity: 6,279 contributions since April 2024, 88% in private repositories. Languages: Python 30%, HTML 17%, nesC 16%." src="assets/stats-light.svg" width="100%" />
 </picture>
 <br>
 <picture>
