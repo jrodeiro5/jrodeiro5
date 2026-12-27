@@ -67,15 +67,15 @@ STACKS = [  # ordered by how many of my repos use each
      ("supabase", "Supabase"), ("mlflow", "MLflow"), ("pandas", "pandas"), ("polars", "Polars")],
 ]
 
-HEADLINE = "AI & Analytics Developer at cinfo"
-ABOUT = ("AI & Analytics Developer at cinfo. Before that, two years of web and app analytics for PULL&BEAR "
+HEADLINE = "AI Product Management & Growth · Product analytics, experimentation & AI agents"
+ABOUT = ("I build AI and data products at cinfo. Before that, two years of web and app analytics for PULL&BEAR "
          "(Inditex) at Ayesa, where I built OmniZenit, the official debugger for Inditex's in-house analytics tool. "
          "I started as a data analyst at Bysidecar, improving lead conversion for insurance, energy and telecom clients.")
 RESEARCH = [("Agents and MCP", "MCP servers that give models real tools: GTM, documentation, media."),
             ("Knowledge systems", "Agent memory, RAG and search over what I save and read."),
             ("Local-first AI", "Models, speech and file search running on my own machine."),
             ("Data platforms", "Lakehouses and pipelines with DuckDB, Dagster and MLflow.")]
-MILESTONES = [("2026", "AI & Analytics Developer at cinfo"),
+MILESTONES = [("2026", "AI product management & growth at cinfo"),
               ("2025", "Talk at MeasureCamp Madrid on MCP servers in data and analytics"),
               ("2024–26", "Digital Data Analyst at Ayesa for PULL&BEAR (Inditex)"),
               ("2025–26", "MSc in Big Data, Data Science and AI, Complutense University"),
