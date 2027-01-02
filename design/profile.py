@@ -596,6 +596,14 @@ def readme(s, panels):
   <a href="mailto:hello@javierrodeiro.com">hello@javierrodeiro.com</a>
 </p>
 
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/profile-hero/profile-hero-dusk-poster.webp" type="image/webp">
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/profile-hero/profile-hero-poster.webp" type="image/webp">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/profile-hero/profile-hero-dusk.webp" type="image/webp">
+  <source srcset="assets/profile-hero/profile-hero.webp" type="image/webp">
+  <img src="assets/profile-hero/profile-hero.gif" width="880" height="294" alt="Low-poly hiker walking along a mountain ridge at dawn">
+</picture>
+
 {pics}
 """
 
