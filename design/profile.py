@@ -52,6 +52,19 @@ RESEARCH = [("Agents and MCP", "MCP servers that give models real tools: GTM, do
             ("Local-first AI", "Models, speech and file search running on my own machine."),
             ("Data platforms", "Lakehouses and pipelines with DuckDB, Dagster and MLflow.")]
 GH = "https://github.com/"
+CASE_STUDIES = [
+    ("row-case-omnizenit", "OmniZenit: 19 weekly users across 8 Inditex brands.",
+     "https://javierrodeiro.com/blog/omnizenit-the-analytics-debugger-i-built-on-my-own/",
+     "OmniZenit", "Analytics debugger adopted across Inditex", "19", "weekly users · 8 brands", "", "case"),
+    ("row-case-dependency-map", "Analytics dependency map: 739 dependencies and 46 deletions held for approval.",
+     "https://javierrodeiro.com/charlas/measurecamp-2026/en/",
+     "Analytics dependency map", "MeasureCamp Madrid 2026 · approval before deletion", "739",
+     "dependencies · 46 approvals", "", "case"),
+    ("row-case-decision-models", "Decision models on a Mac: 400 code claims and 80 Spanish prompts.",
+     "https://javierrodeiro.com/blog/lightweight-decision-models-on-a-mac/",
+     "Decision models on a Mac", "Lightweight decision-model benchmark", "400 + 80",
+     "code claims · Spanish prompts", "", "case"),
+]
 MILESTONES = [("2026", "AI product management & growth at cinfo"),
               ("2025", "Talk at MeasureCamp Madrid on MCP servers in data and analytics"),
               ("2024–26", "Digital Data Analyst at Ayesa for PULL&BEAR (Inditex)"),
@@ -75,44 +88,10 @@ def gq(query, **v):
     return json.loads(subprocess.run(a, check=True, capture_output=True, text=True).stdout)["data"]
 
 
-def stats():
-    u = gq('''{viewer{createdAt contributionsCollection{contributionYears}
-        repositoriesContributedTo(first:1,contributionTypes:[COMMIT,PULL_REQUEST]){totalCount}}}''')["viewer"]
-    years = {}
-    for y in sorted(u["contributionsCollection"]["contributionYears"]):
-        c = gq("query($f:DateTime!,$t:DateTime!){viewer{contributionsCollection(from:$f,to:$t){"
-               "contributionCalendar{totalContributions}}}}",
-               f=f"{y}-01-01T00:00:00Z", t=f"{y}-12-31T23:59:59Z")["viewer"]["contributionsCollection"]
-        years[y] = c["contributionCalendar"]["totalContributions"]
-    return dict(years=years, since=min(years) if years else 0, start=u["createdAt"][:7],
-                contributed=u["repositoriesContributedTo"]["totalCount"])
-
-
 def frame(h, title, body, c):
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{h}" viewBox="0 0 {W} {h}" role="img" '
             f'aria-label="{esc(title)}"><title>{esc(title)}</title><style>{CSS}.DI{{font-style:italic}}</style>'
             f'<rect width="{W}" height="{h}" fill="{c["bg"]}"/>{body}</svg>')
-
-
-def month(ym):
-    y, m = ym.split("-")
-    return f"{['January','February','March','April','May','June','July','August','September','October','November','December'][int(m) - 1]} {y}"
-
-
-def stats_svg(s, c):
-    yrs = s["years"]
-    tot = sum(yrs.values())
-    yearly = ", ".join(f"{y}: {v:,}" for y, v in yrs.items())
-    b = [t(32, 62, f"{tot:,}", 48, c["ink"], "D"),
-         t(32, 91, f"contributions since {month(s['start'])}", 15, c["muted"]),
-         t(W - 32, 62, str(s["contributed"]), 48, c["ink"], "D", "end"),
-         t(W - 32, 91, "repositories contributed to", 15, c["muted"], "S", "end")]
-    step = (W - 64) / len(yrs)
-    for i, (yr, value) in enumerate(yrs.items()):
-        x = round(32 + i * step)
-        b += [t(x, 128, str(yr), 12, c["hot"], "M"), t(x + 48, 128, f"{value:,}", 12, c["muted"], "M")]
-    alt = f"GitHub activity: {tot:,} contributions; {s['contributed']} repositories contributed to. Yearly: {yearly}."
-    return frame(146, alt, "".join(b), c)
 
 
 def about_svg(c):
@@ -265,7 +244,7 @@ def link_rows():
         alt = f"{name} {p['version']}: {p['summary']}. {p['month']:,} downloads in the last 30 days."
         pk.append((f"row-{name}", alt, f"https://pypi.org/project/{name}/", name, p["summary"],
                    f"{p['month']:,}", "downloads · 30 days", f"v{p['version']}", "pypi"))
-    return [("Packages on PyPI", pk), ("Open-source contributions", oss)]
+    return [("Packages on PyPI", pk), ("Open-source contributions", oss), ("Selected case studies", CASE_STUDIES)]
 
 
 def row_svg(r, c, theme):
@@ -281,7 +260,7 @@ def row_svg(r, c, theme):
             logo = logos / f"{name}.svg"
         encoded = base64.b64encode(logo.read_bytes()).decode() if logo.exists() else PYPI_LOGO
         b.append(f'<image x="30" y="16" width="40" height="40" href="data:image/svg+xml;base64,{encoded}"/>')
-    value_size, value_color = (30, c["hot"]) if mark == "pypi" else (20, c["muted"])
+    value_size, value_color = (20, c["muted"]) if mark == "oss" else (26, c["hot"])
     b += [t(x, 33, name, 22, c["ink"], "D"), t(x, 58, detail, 15, c["muted"]),
           t(W - 32, 35, right, value_size, value_color, "D", "end"), t(W - 32, 58, sub, 13, c["muted"], "S", "end")]
     if ver:
@@ -377,11 +356,9 @@ def stacks_svg(c):
 CERT_ROWS = []  # filled by cert_panel() before readme() runs
 
 
-def readme(s, panels):
+def readme(panels):
     """README.md is generated too, so no number or list lives in it by hand (alt text included)."""
-    tot = sum(s["years"].values())
     alts = {
-        "stats": f"GitHub activity: {tot:,} contributions since {month(s['start'])}; {s['contributed']} repositories contributed to.",
         "stacks": "Stack. " + " ".join(f"{d}: {', '.join(n for _, n in items)}."
                                        for d, items in zip(DOMAINS, STACKS)),
         "about": f"About: {ABOUT} Research lines: {', '.join(h for h, _ in RESEARCH)}.",
@@ -408,8 +385,8 @@ def readme(s, panels):
         return f"<div{attrs}>{inner}</div>"
     linked = [block("<br>".join([img(f"head-{i}", h), *(f'<a href="{esc(r[2])}">{img(r[0], r[1])}</a>' for r in rows)]))
               for i, (h, rows) in enumerate(panels)]
-    stats_pic, stacks, about, milestones = pics.split("\n<br>\n")
-    pics = "\n<br>\n".join([*linked, stats_pic, stacks, about, block(badges, ' align="center"'), milestones])
+    stacks, about, milestones = pics.split("\n<br>\n")
+    pics = "\n<br>\n".join([*linked, stacks, about, block(badges, ' align="center"'), milestones])
     pics = pics.replace("</div>\n<br>", "</div>")
     return f"""<h1 align="center">Javier Rodeiro</h1>
 <p align="center">{esc(HEADLINE)}</p>
@@ -426,15 +403,14 @@ def readme(s, panels):
 
 
 if __name__ == "__main__":
-    s, panels = stats(), link_rows()
+    panels = link_rows()
     for name, mode in THEMES.items():
-        for f, svg in (("stats", stats_svg(s, mode)), ("about", about_svg(mode)),
-                       ("milestones", milestones_svg(mode)), ("stacks", stacks_svg(mode))):
+        for f, svg in (("about", about_svg(mode)), ("milestones", milestones_svg(mode)), ("stacks", stacks_svg(mode))):
             (OUT / f"{f}-{name}.svg").write_text(svg)
         for i, (h, rows) in enumerate(panels):
             (OUT / f"head-{i}-{name}.svg").write_text(frame(68, h, t(32, 50, h, 34, mode["ink"], "DI"), mode))
             for r in rows:
                 (OUT / f"{r[0]}-{name}.svg").write_text(row_svg(r, mode, name))
         CERT_ROWS[:] = cert_panel(name, mode)
-    (OUT.parent / "README.md").write_text(readme(s, panels))
-    print("ok", s["since"], len(s["years"]), "years")
+    (OUT.parent / "README.md").write_text(readme(panels))
+    print("ok", sum(len(rows) for _, rows in panels), "linked rows")
