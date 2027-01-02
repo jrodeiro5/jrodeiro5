@@ -2,8 +2,10 @@
 
 Reuses page.py's fonts/text helpers and build.py's logos. Needs `gh` authenticated as the profile
 owner (private contributions are only visible to the owner). Run: `.venv/bin/python design/profile.py`."""
+import collections
 import json
 import base64
+import math
 import struct
 import subprocess
 import time
@@ -36,11 +38,38 @@ CSS = "".join(f"@font-face{{font-family:{k};src:url(data:font/woff2;base64,{B.wo
               f"font-weight:{w}}}.{k}{{font-family:{P.STACK[k]}}}" for k, (f, w) in P.FACES.items()) + "text{font-kerning:normal}"
 
 
-STACKS = [
-    [("python", "Python"), ("typescript", "TypeScript"), ("fastapi", "FastAPI"), ("modelcontextprotocol", "MCP")],
-    [("googleanalytics", "GA4"), ("googletagmanager", "GTM"), ("adobe", "Adobe Analytics"),
-     ("lookerstudio", "Looker Studio")],
-    [("googlebigquery", "BigQuery"), ("duckdb", "DuckDB"), ("sql", "SQL"), ("mlflow", "MLflow")],
+def mix(a, b, k):
+    """Hex colour k of the way from a to b."""
+    pa, pb = (int(a[i:i + 2], 16) for i in (1, 3, 5)), (int(b[i:i + 2], 16) for i in (1, 3, 5))
+    return "#" + "".join(f"{round(x + (y - x) * k):02X}" for x, y in zip(pa, pb))
+
+
+def lum(h):
+    ch = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    ch = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in ch]
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+
+
+def contrast(a, b):
+    return (max(lum(a), lum(b)) + 0.05) / (min(lum(a), lum(b)) + 0.05)
+
+
+def on(fill, c):
+    """Ink or ground, whichever reads better on `fill`."""
+    return c["ink"] if contrast(c["ink"], fill) >= contrast(c["bg"], fill) else c["bg"]
+
+
+def shades(c):
+    """Language stripe: the largest share in the accent, the rest night blue fading towards the rules."""
+    return [c["hot"]] + [mix(c["night"], c["line"], k / 6) for k in range(6)]
+
+STACKS = [  # ordered by how many of my repos use each
+    [("python", "Python"), ("typescript", "TypeScript"), ("sql", "SQL"), ("react", "React"), ("nextdotjs", "Next.js"),
+     ("fastapi", "FastAPI"), ("docker", "Docker"), ("modelcontextprotocol", "MCP")],
+    [("googleanalytics", "GA4"), ("googletagmanager", "Tag Manager"), ("adobe", "Adobe Analytics"),
+     ("lookerstudio", "Looker Studio"), ("powerbi", "Power BI"), ("tableau", "Tableau"), ("hotjar", "Hotjar")],
+    [("googlebigquery", "BigQuery"), ("snowflake", "Snowflake"), ("duckdb", "DuckDB"), ("postgresql", "PostgreSQL"),
+     ("supabase", "Supabase"), ("mlflow", "MLflow"), ("pandas", "pandas"), ("polars", "Polars")],
 ]
 
 HEADLINE = "AI Product Management & Growth · Product analytics, experimentation & AI agents"
@@ -52,19 +81,6 @@ RESEARCH = [("Agents and MCP", "MCP servers that give models real tools: GTM, do
             ("Local-first AI", "Models, speech and file search running on my own machine."),
             ("Data platforms", "Lakehouses and pipelines with DuckDB, Dagster and MLflow.")]
 GH = "https://github.com/"
-CASE_STUDIES = [
-    ("row-case-omnizenit", "OmniZenit: 19 weekly users across 8 Inditex brands.",
-     "https://javierrodeiro.com/blog/omnizenit-the-analytics-debugger-i-built-on-my-own/",
-     "OmniZenit", "Analytics debugger adopted across Inditex", "19", "weekly users · 8 brands", "", "case"),
-    ("row-case-dependency-map", "Analytics dependency map: 739 dependencies and 46 deletions held for approval.",
-     "https://javierrodeiro.com/charlas/measurecamp-2026/en/",
-     "Analytics dependency map", "MeasureCamp Madrid 2026 · approval before deletion", "739",
-     "dependencies · 46 approvals", "", "case"),
-    ("row-case-decision-models", "Decision models on a Mac: 400 code claims and 80 Spanish prompts.",
-     "https://javierrodeiro.com/blog/lightweight-decision-models-on-a-mac/",
-     "Decision models on a Mac", "Lightweight decision-model benchmark", "400 + 80",
-     "code claims · Spanish prompts", "", "case"),
-]
 MILESTONES = [("2026", "AI product management & growth at cinfo"),
               ("2025", "Talk at MeasureCamp Madrid on MCP servers in data and analytics"),
               ("2024–26", "Digital Data Analyst at Ayesa for PULL&BEAR (Inditex)"),
@@ -88,10 +104,171 @@ def gq(query, **v):
     return json.loads(subprocess.run(a, check=True, capture_output=True, text=True).stdout)["data"]
 
 
+# Contributions per repository, by kind. A token that can read a private repo sees its contributions here;
+# one that can't gets them folded into restrictedContributionsCount instead. Adding both gives the same
+# private count whichever token runs this. ceiling: 100 repositories per kind and year.
+BYREPO = " ".join(f"{k}(maxRepositories:100){{repository{{isPrivate}} contributions{{totalCount}}}}" for k in (
+    "commitContributionsByRepository", "issueContributionsByRepository",
+    "pullRequestContributionsByRepository", "pullRequestReviewContributionsByRepository")) + \
+    " repositoryContributions(first:100){nodes{repository{isPrivate}}}"
+
+
+def private_count(c):
+    seen = sum(r["contributions"]["totalCount"] for k, v in c.items() if k.endswith("ByRepository")
+               for r in v if r["repository"]["isPrivate"])
+    created = sum(n["repository"]["isPrivate"] for n in c["repositoryContributions"]["nodes"])
+    return c["restrictedContributionsCount"] + seen + created
+
+
+def stats():
+    u = gq("{viewer{createdAt contributionsCollection{contributionYears}}}")["viewer"]
+    years = {}
+    for y in sorted(u["contributionsCollection"]["contributionYears"]):
+        c = gq("query($f:DateTime!,$t:DateTime!){viewer{contributionsCollection(from:$f,to:$t){totalCommitContributions"
+               " totalPullRequestContributions restrictedContributionsCount contributionCalendar{totalContributions}"
+               f" {BYREPO}}}}}}}",
+               f=f"{y}-01-01T00:00:00Z", t=f"{y}-12-31T23:59:59Z")["viewer"]["contributionsCollection"]
+        years[y] = dict(total=c["contributionCalendar"]["totalContributions"], private=private_count(c),
+                        commits=c["totalCommitContributions"], prs=c["totalPullRequestContributions"])
+    langs, after, repos, private, stars, forks, names = collections.Counter(), None, 0, 0, 0, 0, []
+    while True:
+        r = gq("query($a:String){viewer{repositories(first:100,after:$a,ownerAffiliations:[OWNER,ORGANIZATION_MEMBER,COLLABORATOR],isFork:false){pageInfo"
+               "{hasNextPage endCursor} nodes{nameWithOwner isPrivate stargazerCount forkCount languages(first:8,orderBy:{field:SIZE,direction:DESC})"
+               "{edges{size node{name}}}}}}}", **({"a": after} if after else {}))["viewer"]["repositories"]
+        for n in r["nodes"]:
+            repos, private = repos + 1, private + n["isPrivate"]
+            stars, forks = stars + n["stargazerCount"], forks + n["forkCount"]
+            names.append(n["nameWithOwner"])
+            for e in n["languages"]["edges"]:
+                langs[e["node"]["name"]] += e["size"]
+        if not r["pageInfo"]["hasNextPage"]:
+            break
+        after = r["pageInfo"]["endCursor"]
+    langs.pop("nesC", None)  # CNC G-code (.nc files), which GitHub reads as nesC
+    langs.pop("Jupyter Notebook", None)  # notebooks store outputs, not code: they would swamp the share
+    tot = sum(langs.values())
+    top = [(k, 100 * v / tot) for k, v in langs.most_common(6)]
+    top.append(("Other", 100 - sum(p for _, p in top)))
+    since = min(years) if years else 0
+    v = gq("{viewer{id login repositoriesContributedTo(first:1,contributionTypes:[COMMIT,PULL_REQUEST]){totalCount}}}")["viewer"]
+    add, dele = lines(v["id"], names)
+    return dict(years=years, langs=top, repos=repos, private=private, since=since, start=u["createdAt"][:7],
+                stars=stars, forks=forks, contributed=v["repositoriesContributedTo"]["totalCount"], added=add, deleted=dele)
+
+
+def lines(uid, names):
+    """Lines added/deleted by me on each owned or organisation repo's default branch (GraphQL commit history, paged)."""
+    add = dele = 0
+    for full in names:
+        owner, name = full.split("/")
+        after = None
+        while True:
+            r = gq("query($o:String!,$n:String!,$id:ID!,$a:String){repository(owner:$o,name:$n){defaultBranchRef{target{... on Commit{"
+                   "history(first:100,after:$a,author:{id:$id}){pageInfo{hasNextPage endCursor} nodes{additions deletions}}}}}}}",
+                   o=owner, n=name, id=uid, **({"a": after} if after else {}))["repository"]["defaultBranchRef"]
+            if not r:  # empty repository
+                break
+            h = r["target"]["history"]
+            add, dele = add + sum(c["additions"] for c in h["nodes"]), dele + sum(c["deletions"] for c in h["nodes"])
+            if not h["pageInfo"]["hasNextPage"]:
+                break
+            after = h["pageInfo"]["endCursor"]
+    return add, dele
+
+
+def compact(n):
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M".replace(".0M", "M")
+    return f"{n / 1000:.1f}k".replace(".0k", "k") if n >= 1000 else str(n)
+
+
 def frame(h, title, body, c):
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{h}" viewBox="0 0 {W} {h}" role="img" '
             f'aria-label="{esc(title)}"><title>{esc(title)}</title><style>{CSS}.DI{{font-style:italic}}</style>'
             f'<rect width="{W}" height="{h}" fill="{c["bg"]}"/>{body}</svg>')
+
+
+def month(ym):
+    y, m = ym.split("-")
+    return f"{['January','February','March','April','May','June','July','August','September','October','November','December'][int(m) - 1]} {y}"
+
+
+EASE = "0.65 0 0.35 1"  # in-out, as in build.py
+
+
+def stats_svg(s, c):
+    yrs = s["years"]
+    tot = sum(v["total"] for v in yrs.values())
+    priv = sum(v["private"] for v in yrs.values())
+    pct = round(100 * priv / tot)
+    SHADES = shades(c)
+    b = [t(32, 96, f"{tot:,}", 92, c["ink"], "D"),
+         t(32 + adv(f"{tot:,}", 92, "D") + 22, 96, f"{pct}%", 92, c["hot"], "DI"),
+         t(32, 128, f"contributions since {month(s['start'])}; {pct}% of them are in private repositories.", 17, c["muted"])]
+    # language stripe: one scale, labels only where the segment can hold them
+    x, y0, sh, sw = 32, 168, 56, W - 64
+    # one entrance, then still: the stripe wipes in left to right. The clip's width attribute is the end state,
+    # so a renderer without SMIL shows the finished stripe.
+    b.append(f'<clipPath id="wipe"><rect x="32" y="{y0}" width="{sw}" height="{sh}"><animate attributeName="width" '
+             f'values="0;{sw}" keyTimes="0;1" dur="1.1s" calcMode="spline" keySplines="{EASE}" fill="freeze"/></rect></clipPath><g clip-path="url(#wipe)">')
+    for i, (k, p) in enumerate(s["langs"]):
+        w = sw * p / 100
+        b.append(f'<rect x="{x:.1f}" y="{y0}" width="{max(w - 2, 1):.1f}" height="{sh}" fill="{SHADES[i]}"/>')
+        if adv(k, 13) + 16 < w:
+            b.append(t(round(x + 10, 1), y0 + sh - 12, k, 13, on(SHADES[i], c), "SB"))
+        x += w
+    b.append("</g>")
+    # always-visible legend: an <img> SVG has no hover, so every share is printed, small ones included
+    lx, ly = 32, y0 + sh + 26
+    for i, (k, p) in enumerate(s["langs"]):
+        lab = f"{k} {p:.1f}%"
+        if lx + 22 + adv(lab, 13) > W - 32:
+            lx, ly = 32, ly + 22
+        b.append(f'<rect x="{lx}" y="{ly - 10}" width="10" height="10" fill="{SHADES[i]}"/>')
+        b.append(t(lx + 16, ly, lab, 13, c["ink"]))
+        lx += 16 + adv(lab, 13) + 22
+    b.append(t(32, ly + 28, f"Share of code by size across {s['repos']} repositories, organisations included, notebooks and G-code excluded.", 13, c["muted"]))
+    # history: stacked private/public per year
+    top, base, cw = 350, 450, 384
+    mx = max(v["total"] for v in yrs.values())
+    sc = lambda v: (base - top) * v / mx  # noqa: E731 — one scale for bars and labels
+    n = len(yrs)
+    step = cw / n
+    # the bars rise from the baseline once, after the stripe; the clip's attributes are the end state
+    ch = base - top + 30  # room for the totals above the bars, which rise with them
+    b.append(f'<clipPath id="rise"><rect x="32" y="{top - 30}" width="{cw}" height="{ch}">'
+             f'<animate attributeName="y" values="{base};{base};{top - 30}" keyTimes="0;.33;1" dur="1.5s" calcMode="spline" keySplines="0 0 1 1;{EASE}" fill="freeze"/>'
+             f'<animate attributeName="height" values="0;0;{ch}" keyTimes="0;.33;1" dur="1.5s" calcMode="spline" keySplines="0 0 1 1;{EASE}" fill="freeze"/>'
+             f'</rect></clipPath>')
+    bars = []
+    for i, (yr, v) in enumerate(yrs.items()):
+        bx, bw = 32 + step * i + step * 0.2, step * 0.6
+        pub = v["total"] - v["private"]
+        bars.append(f'<rect x="{bx:.1f}" y="{base - sc(v["private"]):.1f}" width="{bw:.1f}" height="{sc(v["private"]):.1f}" fill="{c["hot"]}"/>')
+        bars.append(f'<rect x="{bx:.1f}" y="{base - sc(v["total"]):.1f}" width="{bw:.1f}" height="{max(sc(pub), 1):.1f}" fill="{c["night"]}"/>')
+        bars.append(t(round(bx + bw / 2, 1), round(base - sc(v["total"]) - 8, 1), f"{v['total']:,}", 13, c["ink"], "M", "middle"))
+        b.append(t(round(bx + bw / 2, 1), base + 20, str(yr), 12, c["muted"], "M", "middle"))
+    b.append(f'<g clip-path="url(#rise)">{"".join(bars)}</g>')
+    b.append(f'<line x1="32" x2="{32 + cw}" y1="{base}" y2="{base}" stroke="{c["line"]}"/>')
+    lx = 32
+    for lab, col in (("Private", c["hot"]), ("Public", c["night"])):
+        b.append(f'<rect x="{lx}" y="{base + 34}" width="10" height="10" fill="{col}"/>')
+        b.append(t(lx + 16, base + 43, lab, 12, c["muted"], "M"))
+        lx += 24 + adv(lab, 12, "M") + 12
+    # figures for the latest year
+    cur = list(yrs.items())[-1]
+    figs = [(f"{cur[1]['total']:,}", f"contributions in {cur[0]}"),
+            (str(cur[1]["prs"]), f"pull requests, {cur[1]['commits']} commits"),
+            (f"{s['private']} of {s['repos']}", "repositories are private"),
+            (f"{s['stars']} / {s['forks']}", "stars / forks on my repos"),
+            (f"{s['contributed']}", "repositories contributed to"),
+            (compact(s["added"]) + " / " + compact(s["deleted"]), "lines added / deleted")]
+    for i, (big, lab) in enumerate(figs):
+        fy = 372 + (i % 3) * 54
+        cx = 460 + (i // 3) * 200
+        b.append(t(cx, fy, big, 30, c["ink"], "D"))
+        b.append(t(cx, fy + 20, lab, 12, c["muted"]))
+    return frame(520, f"GitHub activity: {tot:,} contributions, {pct}% private.", "".join(b), c)
 
 
 def about_svg(c):
@@ -244,7 +421,7 @@ def link_rows():
         alt = f"{name} {p['version']}: {p['summary']}. {p['month']:,} downloads in the last 30 days."
         pk.append((f"row-{name}", alt, f"https://pypi.org/project/{name}/", name, p["summary"],
                    f"{p['month']:,}", "downloads · 30 days", f"v{p['version']}", "pypi"))
-    return [("Packages on PyPI", pk), ("Open-source contributions", oss), ("Selected case studies", CASE_STUDIES)]
+    return [("Packages on PyPI", pk), ("Open-source contributions", oss)]
 
 
 def row_svg(r, c, theme):
@@ -334,31 +511,51 @@ def cert_panel(theme, c):
 
 
 def stacks_svg(c):
-    rows, row_h, top = len(STACKS), 74, 64
-    b = [t(32, 42, "Stack", 34, c["ink"], "DI")]
+    rows, row_h, top, vx = len(STACKS), 92, 64, 32
+    h = top + rows * row_h
+    vw = W - 64
+    b = [f'<defs><clipPath id="vp"><rect x="{vx}" y="0" width="{vw}" height="{h}"/></clipPath>'
+         f'<linearGradient id="fl"><stop offset="0" stop-color="{c["bg"]}"/><stop offset="1" stop-color="{c["bg"]}" stop-opacity="0"/></linearGradient>'
+         f'<linearGradient id="fr"><stop offset="0" stop-color="{c["bg"]}" stop-opacity="0"/><stop offset="1" stop-color="{c["bg"]}"/></linearGradient></defs>',
+         t(32, 42, "Stack", 34, c["ink"], "DI")]
     names = []
     for r, (label, items) in enumerate(zip(DOMAINS, STACKS)):
         ry = top + r * row_h
         b.append(t(32, ry + 14, label, 12, c["muted"], "M"))
-        x = 32.0
+        x, band = 0.0, []
         for slug, name in items:
             inner, lw = place(slug, 0, 0, 18, c["ink"])
             pw = 14 + lw + (8 + adv(name, 14, "S") if name else 0) + 14
-            b.append(f'<rect x="{x:.1f}" y="{ry + 24}" width="{pw:.1f}" height="39" rx="19.5" fill="{c["tile"]}" stroke="{c["line"]}"/>')
-            b.append(f'<g transform="translate({x + 14:.1f} {ry + 34.5})">{inner}</g>')
+            band.append(f'<rect x="{x:.1f}" y="{ry + 26.5}" width="{pw:.1f}" height="39" rx="19.5" fill="{c["tile"]}" stroke="{c["line"]}"/>')
+            band.append(f'<g transform="translate({x + 14:.1f} {ry + 37})">{inner}</g>')
             if name:
-                b.append(t(round(x + 14 + lw + 8, 1), ry + 49, name, 14, c["ink"], "S"))
+                band.append(t(round(x + 14 + lw + 8, 1), ry + 51, name, 14, c["ink"], "S"))
             x += pw + 10
             names.append(name)
-    return frame(top + rows * row_h, "Stack: " + ", ".join(names) + ".", "".join(b), c)
+        period = round(x)
+        reps = math.ceil(vw / period) + 1
+        tiles = f'<g id="s{r}">{"".join(band)}</g>' + "".join(f'<use href="#s{r}" x="{k * period}"/>' for k in range(1, reps))
+        a, z = (0, -period) if r % 2 == 0 else (-period, 0)
+        b.append(f'<g clip-path="url(#vp)"><g transform="translate({vx + 24} 0)"><g>{tiles}'
+                 f'<animateTransform attributeName="transform" type="translate" from="{a} 0" to="{z} 0" '
+                 f'dur="{period / 30:.1f}s" repeatCount="indefinite"/></g></g></g>')
+    for r in range(rows):  # fade only the pills, never the row labels, and only a short edge
+        fy = top + r * row_h + 26
+        b.append(f'<rect x="{vx}" y="{fy}" width="24" height="40" fill="url(#fl)"/>')
+        b.append(f'<rect x="{vx + vw - 24}" y="{fy}" width="24" height="40" fill="url(#fr)"/>')
+    return frame(h, "Stack: " + ", ".join(names) + ".", "".join(b), c)
 
 
 CERT_ROWS = []  # filled by cert_panel() before readme() runs
 
 
-def readme(panels):
+def readme(s, panels):
     """README.md is generated too, so no number or list lives in it by hand (alt text included)."""
+    tot = sum(v["total"] for v in s["years"].values())
+    pct = round(100 * sum(v["private"] for v in s["years"].values()) / tot)
+    top = ", ".join(f"{k} {p:.0f}%" for k, p in s["langs"][:3])
     alts = {
+        "stats": f"GitHub activity: {tot:,} contributions since {month(s['start'])}, {pct}% in private repositories. Languages: {top}.",
         "stacks": "Stack. " + " ".join(f"{d}: {', '.join(n for _, n in items)}."
                                        for d, items in zip(DOMAINS, STACKS)),
         "about": f"About: {ABOUT} Research lines: {', '.join(h for h, _ in RESEARCH)}.",
@@ -385,9 +582,10 @@ def readme(panels):
         return f"<div{attrs}>{inner}</div>"
     linked = [block("<br>".join([img(f"head-{i}", h), *(f'<a href="{esc(r[2])}">{img(r[0], r[1])}</a>' for r in rows)]))
               for i, (h, rows) in enumerate(panels)]
-    stacks, about, milestones = pics.split("\n<br>\n")
-    pics = "\n<br>\n".join([*linked, stacks, about, block(badges, ' align="center"'), milestones])
-    pics = pics.replace("</div>\n<br>", "</div>")
+    parts = pics.split("\n<br>\n")  # stats, stacks, about, milestones
+    parts.insert(3, block(badges, ' align="center"'))
+    parts[1:1] = linked
+    pics = "\n<br>\n".join(parts).replace("</div>\n<br>", "</div>")
     return f"""<h1 align="center">Javier Rodeiro</h1>
 <p align="center">{esc(HEADLINE)}</p>
 
@@ -403,14 +601,15 @@ def readme(panels):
 
 
 if __name__ == "__main__":
-    panels = link_rows()
+    s, panels = stats(), link_rows()
     for name, mode in THEMES.items():
-        for f, svg in (("about", about_svg(mode)), ("milestones", milestones_svg(mode)), ("stacks", stacks_svg(mode))):
+        for f, svg in (("stats", stats_svg(s, mode)), ("about", about_svg(mode)),
+                       ("milestones", milestones_svg(mode)), ("stacks", stacks_svg(mode))):
             (OUT / f"{f}-{name}.svg").write_text(svg)
         for i, (h, rows) in enumerate(panels):
             (OUT / f"head-{i}-{name}.svg").write_text(frame(68, h, t(32, 50, h, 34, mode["ink"], "DI"), mode))
             for r in rows:
                 (OUT / f"{r[0]}-{name}.svg").write_text(row_svg(r, mode, name))
         CERT_ROWS[:] = cert_panel(name, mode)
-    (OUT.parent / "README.md").write_text(readme(panels))
-    print("ok", sum(len(rows) for _, rows in panels), "linked rows")
+    (OUT.parent / "README.md").write_text(readme(s, panels))
+    print("ok", s["since"], len(s["years"]), "years")
