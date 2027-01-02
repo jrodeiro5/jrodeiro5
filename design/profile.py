@@ -1,4 +1,4 @@
-"""The profile as four separate SVG sections (stats, about, milestones, stacks), driven by GitHub data.
+"""The profile as SVG sections and linked contribution/package panels, driven by GitHub and PyPI data.
 
 Reuses page.py's fonts/text helpers and build.py's logos. Needs `gh` authenticated as the profile
 owner (private contributions are only visible to the owner). Run: `.venv/bin/python design/profile.py`."""
@@ -9,6 +9,8 @@ import math
 import struct
 import subprocess
 import time
+import tomllib
+import urllib.error
 import urllib.request
 
 import build as B
@@ -17,6 +19,7 @@ from build import OUT, esc, place
 from page import adv, t, wrap
 
 W = 880
+PYPI_LOGO = base64.b64encode((OUT.parent / "design" / "logos" / "pypi.svg").read_bytes()).decode()
 # The palette of javierrodeiro.com (src/global.css): dark is the site's night, light is the same page by day
 # (cream ground, night-blue ink). `hot` is the site's one accent; `night` is its second, quieter blue.
 THEMES = {
@@ -78,15 +81,6 @@ RESEARCH = [("Agents and MCP", "MCP servers that give models real tools: GTM, do
             ("Local-first AI", "Models, speech and file search running on my own machine."),
             ("Data platforms", "Lakehouses and pipelines with DuckDB, Dagster and MLflow.")]
 GH = "https://github.com/"
-# (repository, what I changed, link, pull request whose state is shown)
-OPEN_SOURCE = [("jundot/omlx", "Tool calls now work together with structured output", "jundot/omlx/pull/6996", 6996),
-               ("langchain-ai/openwiki", "Stopped workers from retrying rejected pages without end",
-                "langchain-ai/openwiki/pulls?q=is%3Apr+author%3Ajrodeiro5", 1075),
-               ("kunchenguid/backpass", "Fixed turning reasoning off on Claude, Codex and OpenCode", "kunchenguid/backpass/pull/251", 251),
-               ("redhat-et/ripwire", "Shorter legends, so agents spend fewer tokens per answer", "redhat-et/ripwire/pull/1236", 1236)]
-PACKAGES = [("githubgraph", "GitHub dependency graph and permissions audit"),
-            ("ajazz-deck", "Editor, daemon and MCP server for AJAZZ macro pads"),
-            ("open-media-tools", "PDF, image, audio, video and Office tools, as CLI and MCP")]
 MILESTONES = [("2026", "AI product management & growth at cinfo"),
               ("2025", "Talk at MeasureCamp Madrid on MCP servers in data and analytics"),
               ("2024–26", "Digital Data Analyst at Ayesa for PULL&BEAR (Inditex)"),
@@ -105,8 +99,8 @@ ISSUED = [("scrum-master", "Scrum Master (Scrum Manager)"), ("product-owner", "P
           ("cambridge-c2", "Cambridge C2 Proficiency in English")]
 
 
-def gq(q, **v):
-    a = ["gh", "api", "graphql", "-f", f"query={q}"] + [x for k, val in v.items() for x in ("-F", f"{k}={val}")]
+def gq(query, **v):
+    a = ["gh", "api", "graphql", "-f", f"query={query}"] + [x for k, val in v.items() for x in ("-F", f"{k}={val}")]
     return json.loads(subprocess.run(a, check=True, capture_output=True, text=True).stdout)["data"]
 
 
@@ -296,54 +290,129 @@ def about_svg(c):
     return frame(y + 2 * 96 + 8, "About and research lines.", "".join(b), c)
 
 
-def pr_state(repo, n):
-    r = json.loads(subprocess.run(["gh", "api", f"repos/{repo}/pulls/{n}"], check=True, capture_output=True, text=True).stdout)
-    return "Merged" if r["merged_at"] else r["state"].capitalize()
+def open_source():
+    """Top public external repositories by merged PR count, then latest contribution."""
+    viewer = gq('{viewer{login organizations(first:100){nodes{login}}}}')["viewer"]
+    login = viewer["login"]
+    excluded = " ".join(f"-org:{o['login']}" for o in viewer["organizations"]["nodes"])
+    query = f"is:pr is:merged is:public author:{login} -user:{login} {excluded}"
+    repos, after = {}, None
+    # ceiling: GitHub search exposes at most 1,000 results; ten pages cover that whole window.
+    for _ in range(10):
+        variables = {"q": query}
+        if after:
+            variables["after"] = after
+        search = gq('''query($q:String!,$after:String){search(type:ISSUE,first:100,after:$after,query:$q){
+            pageInfo{hasNextPage endCursor}
+            nodes{... on PullRequest{mergedAt repository{nameWithOwner description primaryLanguage{name}}}}}}''',
+                    **variables)["search"]
+        for node in search["nodes"]:
+            repo = node["repository"]
+            name = repo["nameWithOwner"]
+            entry = repos.setdefault(name, dict(repo, count=0, latest=""))
+            entry["count"] += 1
+            entry["latest"] = max(entry["latest"], node["mergedAt"])
+        if not search["pageInfo"]["hasNextPage"]:
+            break
+        after = search["pageInfo"]["endCursor"]
+    ranked = sorted(repos.values(), key=lambda r: r["latest"], reverse=True)
+    ranked.sort(key=lambda r: r["count"], reverse=True)
+    return login, ranked[:4]
+
+
+def http_json(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "profile-readme"})
+    return json.load(urllib.request.urlopen(req, timeout=20))
 
 
 def pypi():
-    """Version and downloads in the last 30 days (pypistats, mirrors excluded). If either site fails, the last good
-    figures in assets/pypi.json stand, so a rate limit never breaks the refresh."""
+    """Discover owned packages through their repository manifests, then refresh PyPI metadata and downloads.
+
+    A package must link back to its candidate repository, so an unrelated distribution with the same name is
+    never claimed. assets/pypi.json carries the last good figures through a transient PyPI/pypistats failure.
+    """
     cache = OUT / "pypi.json"
     old = json.loads(cache.read_text()) if cache.exists() else {}
-
-    def get(url):
-        req = urllib.request.Request(url, headers={"User-Agent": "profile-readme"})
-        return json.load(urllib.request.urlopen(req, timeout=20))
-    for name, _ in PACKAGES:
+    for package in old.values():  # cache files written before summaries and repository links were stored
+        package.setdefault("summary", "Python package")
+        package.setdefault("repository", "")
+    data = gq('''{viewer{repositories(first:100,ownerAffiliations:OWNER,isFork:false,privacy:PUBLIC){
+        nodes{nameWithOwner isArchived object(expression:"HEAD:pyproject.toml"){... on Blob{text}}}}}}''')
+    packages = {}
+    # ceiling: first 100 public owned repositories; add pagination if this account ever exceeds that.
+    for node in data["viewer"]["repositories"]["nodes"]:
+        if node["isArchived"] or not node["object"]:
+            continue
+        repo = node["nameWithOwner"]
+        name = tomllib.loads(node["object"]["text"]).get("project", {}).get("name")
+        if not name:
+            continue
         try:
-            old[name] = dict(version=get(f"https://pypi.org/pypi/{name}/json")["info"]["version"],
-                             month=get(f"https://pypistats.org/api/packages/{name}/recent")["data"]["last_month"])
-        except (OSError, ValueError) as e:
-            print("pypi: kept last figures for", name, e)
+            info = http_json(f"https://pypi.org/pypi/{name}/json")["info"]
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                continue  # a Python repo is not necessarily a published package
             if name not in old:
                 raise
+            packages[name] = old[name]
+            continue
+        except (OSError, ValueError) as e:
+            print("pypi: kept last package data for", name, e)
+            if name not in old:
+                raise
+            packages[name] = old[name]
+            continue
+        base = f"{GH}{repo}".lower()
+        urls = [(u or "").rstrip("/").lower() for u in (info.get("project_urls") or {}).values()]
+        if not any(u == base or u.startswith(base + "/") for u in urls):
+            continue
+        try:
+            month = http_json(f"https://pypistats.org/api/packages/{name}/recent")["data"]["last_month"]
+        except (OSError, ValueError) as e:
+            print("pypi: kept last download figure for", name, e)
+            if name not in old:
+                raise
+            month = old[name]["month"]
+        packages[name] = dict(repository=repo, summary=info.get("summary") or "Python package",
+                              version=info["version"], month=month)
         time.sleep(2)
-    cache.write_text(json.dumps(old, indent=1) + "\n")
-    return old
+    cache.write_text(json.dumps(packages, indent=1) + "\n")
+    return packages
 
 
 def link_rows():
-    """Two panels made of one image per row, because a link inside an <img> SVG can't be clicked.
-    Returns [(heading, [(file, alt, url, name, detail, right, right detail, version)])]."""
-    p = pypi()
+    """One linked image per row; SVGs loaded through <img> cannot contain clickable links."""
+    login, contributions = open_source()
     oss = []
-    for repo, what, url, n in OPEN_SOURCE:
-        st = pr_state(repo, n)
-        oss.append((f"row-{repo.split('/')[1]}", f"{repo}: {what}. {st}.", GH + url, repo, what, st, "", ""))
-    pk = [(f"row-{n}", f"{n} {p[n]['version']}: {d}. {p[n]['month']:,} downloads in the last 30 days.",
-           f"https://pypi.org/project/{n}/", n, d, f"{p[n]['month']:,}", "downloads, 30 days", f"v{p[n]['version']}") for n, d in PACKAGES]
-    return [("Open source", oss), ("Packages on PyPI", pk)]
+    for repo in contributions:
+        name, count = repo["nameWithOwner"], repo["count"]
+        detail = repo["description"] or (repo["primaryLanguage"] or {}).get("name") or "Open-source repository"
+        label = "merged PR" if count == 1 else "merged PRs"
+        url = f"{GH}{name}/pulls?q=is%3Apr+author%3A{login}+is%3Amerged"
+        alt = f"{name}: {count} {label}. {detail}."
+        oss.append((f"row-oss-{name.replace('/', '-')}", alt, url, name, detail, str(count), label, "", "oss"))
+    packages = pypi()
+    pk = []
+    for name, p in sorted(packages.items(), key=lambda item: item[1]["month"], reverse=True):
+        alt = f"{name} {p['version']}: {p['summary']}. {p['month']:,} downloads in the last 30 days."
+        pk.append((f"row-{name}", alt, f"https://pypi.org/project/{name}/", name, p["summary"],
+                   f"{p['month']:,}", "downloads · 30 days", f"v{p['version']}", "pypi"))
+    return [("Packages on PyPI", pk), ("Open-source contributions", oss)]
 
 
 def row_svg(r, c):
-    _, alt, _, name, detail, right, sub, ver = r
-    b = [f'<line x1="32" x2="{W - 32}" y1="1" y2="1" stroke="{c["line"]}"/>',
-         t(32, 33, name, 24, c["ink"], "D"), t(32, 58, detail, 16, c["muted"])]
-    if sub:
-        b += [t(round(44 + adv(name, 24, "D")), 33, ver, 14, c["muted"], "M"), t(W - 32, 35, right, 30, c["hot"], "D", "end"), t(W - 32, 58, sub, 13, c["muted"], "S", "end")]
-    else:
-        b.append(t(W - 32, 33, right, 15, c["hot"] if right == "Merged" else c["muted"], "M", "end"))
+    _, alt, _, name, detail, right, sub, ver, mark = r
+    x = 84 if mark == "pypi" else 32
+    lines = wrap(detail, 15, W - x - 190)
+    detail = lines[0] + ("…" if len(lines) > 1 else "")
+    b = [f'<line x1="32" x2="{W - 32}" y1="1" y2="1" stroke="{c["line"]}"/>']
+    if mark == "pypi":
+        b.append(f'<image x="30" y="18" width="40" height="34" href="data:image/svg+xml;base64,{PYPI_LOGO}"/>')
+    value_size, value_color = (30, c["hot"]) if mark == "pypi" else (20, c["muted"])
+    b += [t(x, 33, name, 22, c["ink"], "D"), t(x, 58, detail, 15, c["muted"]),
+          t(W - 32, 35, right, value_size, value_color, "D", "end"), t(W - 32, 58, sub, 13, c["muted"], "S", "end")]
+    if ver:
+        b.append(t(round(x + 12 + adv(name, 22, "D")), 33, ver, 14, c["muted"], "M"))
     return frame(76, alt, "".join(b), c)
 
 

@@ -1,13 +1,19 @@
 {
- "githubgraph": {
-  "version": "0.6.0",
-  "month": 921
- },
  "ajazz-deck": {
+  "repository": "jrodeiro5/ajazz-deck",
+  "summary": "Terminal editor, daemon and MCP server for the AJAZZ AKP153 macro pad and its rebrands",
   "version": "0.4.1",
   "month": 168
  },
+ "githubgraph": {
+  "repository": "jrodeiro5/githubgraph",
+  "summary": "GitHub dependency graph and permissions audit: which repositories depend on each other, who works on them and who can access them",
+  "version": "0.6.0",
+  "month": 921
+ },
  "open-media-tools": {
+  "repository": "jrodeiro5/open-media-tools",
+  "summary": "Local PDF, image, audio, video and Office tools (100+), as a CLI and an MCP server",
   "version": "0.3.0",
   "month": 161
  }
