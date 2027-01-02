@@ -8,6 +8,8 @@ import base64
 import math
 import struct
 import subprocess
+import time
+import urllib.request
 
 import build as B
 import page as P
@@ -71,28 +73,20 @@ HEADLINE = "AI Product Management & Growth · Product analytics, experimentation
 ABOUT = ("I build AI and data products at cinfo. Before that, two years of web and app analytics for PULL&BEAR "
          "(Inditex) at Ayesa, where I built OmniZenit, the official debugger for Inditex's in-house analytics tool. "
          "I started as a data analyst at Bysidecar, improving lead conversion for insurance, energy and telecom clients.")
-GH, BLOG = "https://github.com/", "https://javierrodeiro.com/blog/"
-# merged pull requests only; (repository, what it is, [(number, what changed)])
-MERGED = [("jundot/omlx", "LLM inference server for Apple Silicon",
-           [(6996, "tool calls work together with structured JSON output on Inkling 2")]),
-          ("langchain-ai/openwiki", "LangChain's wiki generator for repositories",
-           [(1075, "stop workers from resubmitting a rejected page without limit"),
-            (1076, "tell workers where the source files live")]),
-          ("kunchenguid/backpass", "trains AGENTS.md files from agent sessions",
-           [(251, "make reasoning effort \"off\" work on Claude, Codex and OpenCode"), (261, "dependency updates")])]
-# (line, what it covers, [(link text, url)])
-RESEARCH = [("Agents and MCP", "MCP servers and CLIs that give models real tools.",
-             [("open-media-tools", GH + "jrodeiro5/open-media-tools"), ("instinct-cli", GH + "jrodeiro5/instinct-cli"),
-              ("grokbot-cli", GH + "jrodeiro5/grokbot-cli")]),
-            ("Knowledge systems", "Agent memory, RAG and search over what I save and read.",
-             [("atlas-framework", GH + "jrodeiro5/atlas-framework"), ("githubgraph", GH + "jrodeiro5/githubgraph"),
-              ("a map of my Mac for AI agents", BLOG + "machine-map-for-ai-coding-agents/")]),
-            ("Local-first AI", "Models, speech and file search running on my own machine.",
-             [("six months of local models", BLOG + "six-months-of-local-llms-on-a-mac/"),
-              ("vllm-metal vs oMLX", BLOG + "omlx-vs-vllm-metal-long-prompts-on-a-mac/")]),
-            ("Data and analytics", "Lakehouses, pipelines and analytics tooling.",
-             [("Addocu", GH + "Addocu/addocu"), ("SoloDShouse, my MSc thesis", GH + "jrodeiro5/SoloDShouse"),
-              ("OmniZenit", BLOG + "omnizenit-the-analytics-debugger-i-built-on-my-own/")])]
+RESEARCH = [("Agents and MCP", "MCP servers that give models real tools: GTM, documentation, media."),
+            ("Knowledge systems", "Agent memory, RAG and search over what I save and read."),
+            ("Local-first AI", "Models, speech and file search running on my own machine."),
+            ("Data platforms", "Lakehouses and pipelines with DuckDB, Dagster and MLflow.")]
+GH = "https://github.com/"
+# (repository, what I changed, link, pull request whose state is shown)
+OPEN_SOURCE = [("jundot/omlx", "Tool calls now work together with structured output", "jundot/omlx/pull/6996", 6996),
+               ("langchain-ai/openwiki", "Stopped workers from retrying rejected pages without end",
+                "langchain-ai/openwiki/pulls?q=is%3Apr+author%3Ajrodeiro5", 1075),
+               ("kunchenguid/backpass", "Fixed turning reasoning off on Claude, Codex and OpenCode", "kunchenguid/backpass/pull/251", 251),
+               ("redhat-et/ripwire", "Shorter legends, so agents spend fewer tokens per answer", "redhat-et/ripwire/pull/1236", 1236)]
+PACKAGES = [("githubgraph", "GitHub dependency graph and permissions audit"),
+            ("ajazz-deck", "Editor, daemon and MCP server for AJAZZ macro pads"),
+            ("open-media-tools", "PDF, image, audio, video and Office tools, as CLI and MCP")]
 MILESTONES = [("2026", "AI product management & growth at cinfo"),
               ("2025", "Talk at MeasureCamp Madrid on MCP servers in data and analytics"),
               ("2024–26", "Digital Data Analyst at Ayesa for PULL&BEAR (Inditex)"),
@@ -142,21 +136,22 @@ def stats():
                f=f"{y}-01-01T00:00:00Z", t=f"{y}-12-31T23:59:59Z")["viewer"]["contributionsCollection"]
         years[y] = dict(total=c["contributionCalendar"]["totalContributions"], private=private_count(c),
                         commits=c["totalCommitContributions"], prs=c["totalPullRequestContributions"])
-    langs, after, repos, private, names = collections.Counter(), None, 0, 0, []
+    langs, after, repos, private, stars, forks, names = collections.Counter(), None, 0, 0, 0, 0, []
     while True:
         r = gq("query($a:String){viewer{repositories(first:100,after:$a,ownerAffiliations:[OWNER,ORGANIZATION_MEMBER,COLLABORATOR],isFork:false){pageInfo"
-               "{hasNextPage endCursor} nodes{nameWithOwner isPrivate languages(first:8,orderBy:{field:SIZE,direction:DESC})"
+               "{hasNextPage endCursor} nodes{nameWithOwner isPrivate stargazerCount forkCount languages(first:8,orderBy:{field:SIZE,direction:DESC})"
                "{edges{size node{name}}}}}}}", **({"a": after} if after else {}))["viewer"]["repositories"]
         for n in r["nodes"]:
             repos, private = repos + 1, private + n["isPrivate"]
+            stars, forks = stars + n["stargazerCount"], forks + n["forkCount"]
             names.append(n["nameWithOwner"])
             for e in n["languages"]["edges"]:
                 langs[e["node"]["name"]] += e["size"]
         if not r["pageInfo"]["hasNextPage"]:
             break
         after = r["pageInfo"]["endCursor"]
-    langs.pop("Jupyter Notebook", None)  # notebooks store outputs, not code: they would swamp the share
     langs.pop("nesC", None)  # CNC G-code (.nc files), which GitHub reads as nesC
+    langs.pop("Jupyter Notebook", None)  # notebooks store outputs, not code: they would swamp the share
     tot = sum(langs.values())
     top = [(k, 100 * v / tot) for k, v in langs.most_common(6)]
     top.append(("Other", 100 - sum(p for _, p in top)))
@@ -164,7 +159,7 @@ def stats():
     v = gq("{viewer{id login repositoriesContributedTo(first:1,contributionTypes:[COMMIT,PULL_REQUEST]){totalCount}}}")["viewer"]
     add, dele = lines(v["id"], names)
     return dict(years=years, langs=top, repos=repos, private=private, since=since, start=u["createdAt"][:7],
-                contributed=v["repositoriesContributedTo"]["totalCount"], added=add, deleted=dele)
+                stars=stars, forks=forks, contributed=v["repositoriesContributedTo"]["totalCount"], added=add, deleted=dele)
 
 
 def lines(uid, names):
@@ -271,6 +266,7 @@ def stats_svg(s, c):
     figs = [(f"{cur[1]['total']:,}", f"contributions in {cur[0]}"),
             (str(cur[1]["prs"]), f"pull requests, {cur[1]['commits']} commits"),
             (f"{s['private']} of {s['repos']}", "repositories are private"),
+            (f"{s['stars']} / {s['forks']}", "stars / forks on my repos"),
             (f"{s['contributed']}", "repositories contributed to"),
             (compact(s["added"]) + " / " + compact(s["deleted"]), "lines added / deleted")]
     for i, (big, lab) in enumerate(figs):
@@ -287,7 +283,68 @@ def about_svg(c):
     for ln in wrap(ABOUT, 19, W - 64):
         b.append(t(32, y, ln, 19, c["ink"]))
         y += 29
-    return frame(y + 8, "About.", "".join(b), c)
+    y += 24
+    b.append(t(32, y + 6, "Research lines", 34, c["ink"], "DI"))
+    y += 52
+    col = (W - 64 - 32) / 2
+    for i, (h, d) in enumerate(RESEARCH):
+        cx, cy = 32 + (i % 2) * (col + 32), y + (i // 2) * 96
+        b.append(f'<line x1="{cx}" x2="{cx + col}" y1="{cy - 22}" y2="{cy - 22}" stroke="{c["line"]}"/>')
+        b.append(t(cx, cy, h, 24, c["ink"], "D"))
+        for j, ln in enumerate(wrap(d, 15, col)):
+            b.append(t(cx, cy + 26 + j * 21, ln, 15, c["muted"]))
+    return frame(y + 2 * 96 + 8, "About and research lines.", "".join(b), c)
+
+
+def pr_state(repo, n):
+    r = json.loads(subprocess.run(["gh", "api", f"repos/{repo}/pulls/{n}"], check=True, capture_output=True, text=True).stdout)
+    return "Merged" if r["merged_at"] else r["state"].capitalize()
+
+
+def pypi():
+    """Version and downloads in the last 30 days (pypistats, mirrors excluded). If either site fails, the last good
+    figures in assets/pypi.json stand, so a rate limit never breaks the refresh."""
+    cache = OUT / "pypi.json"
+    old = json.loads(cache.read_text()) if cache.exists() else {}
+
+    def get(url):
+        req = urllib.request.Request(url, headers={"User-Agent": "profile-readme"})
+        return json.load(urllib.request.urlopen(req, timeout=20))
+    for name, _ in PACKAGES:
+        try:
+            old[name] = dict(version=get(f"https://pypi.org/pypi/{name}/json")["info"]["version"],
+                             month=get(f"https://pypistats.org/api/packages/{name}/recent")["data"]["last_month"])
+        except (OSError, ValueError) as e:
+            print("pypi: kept last figures for", name, e)
+            if name not in old:
+                raise
+        time.sleep(2)
+    cache.write_text(json.dumps(old, indent=1) + "\n")
+    return old
+
+
+def link_rows():
+    """Two panels made of one image per row, because a link inside an <img> SVG can't be clicked.
+    Returns [(heading, [(file, alt, url, name, detail, right, right detail, version)])]."""
+    p = pypi()
+    oss = []
+    for repo, what, url, n in OPEN_SOURCE:
+        st = pr_state(repo, n)
+        oss.append((f"row-{repo.split('/')[1]}", f"{repo}: {what}. {st}.", GH + url, repo, what, st, "", ""))
+    pk = [(f"row-{n}", f"{n} {p[n]['version']}: {d}. {p[n]['month']:,} downloads in the last 30 days.",
+           f"https://pypi.org/project/{n}/", n, d, f"{p[n]['month']:,}", "downloads, 30 days", f"v{p[n]['version']}") for n, d in PACKAGES]
+    return [("Open source", oss), ("Packages on PyPI", pk)]
+
+
+def row_svg(r, c):
+    _, alt, _, name, detail, right, sub, ver = r
+    b = [f'<line x1="32" x2="{W - 32}" y1="1" y2="1" stroke="{c["line"]}"/>',
+         t(32, 33, name, 24, c["ink"], "D"), t(32, 58, detail, 16, c["muted"])]
+    if sub:
+        b += [t(round(44 + adv(name, 24, "D")), 33, ver, 14, c["muted"], "M"), t(W - 32, 35, right, 30, c["hot"], "D", "end"), t(W - 32, 58, sub, 13, c["muted"], "S", "end")]
+    else:
+        b.append(t(W - 32, 33, right, 15, c["hot"] if right == "Merged" else c["muted"], "M", "end"))
+    return frame(76, alt, "".join(b), c)
 
 
 def badge(x, y, r, slug, mark, c, rot):
@@ -394,7 +451,7 @@ def stacks_svg(c):
 CERT_ROWS = []  # filled by cert_panel() before readme() runs
 
 
-def readme(s):
+def readme(s, panels):
     """README.md is generated too, so no number or list lives in it by hand (alt text included)."""
     tot = sum(v["total"] for v in s["years"].values())
     pct = round(100 * sum(v["private"] for v in s["years"].values()) / tot)
@@ -403,7 +460,7 @@ def readme(s):
         "stats": f"GitHub activity: {tot:,} contributions since {month(s['start'])}, {pct}% in private repositories. Languages: {top}.",
         "stacks": "Stack. " + " ".join(f"{d}: {', '.join(n for _, n in items)}."
                                        for d, items in zip(DOMAINS, STACKS)),
-        "about": f"About: {ABOUT}",
+        "about": f"About: {ABOUT} Research lines: {', '.join(h for h, _ in RESEARCH)}.",
         "milestones": "Milestones: " + "; ".join(f"{y}, {w}" for y, w in MILESTONES) + ".",
     }
     pics = "\n<br>\n".join(
@@ -420,12 +477,17 @@ def readme(s):
         fill = pic(f"t-fill{pad:.1f}", "", pad, "") if pad > 0.05 else ""
         return fill + "".join(pic(f, n, p) for f, n, p in items) + fill
     badges = "<br>".join([pic("t-head", "Certifications", 100), *(row(r) for r in CERT_ROWS), pic("t-pad", "", 100, "")])
-    stats_pic, stacks, about, milestones = pics.split("\n<br>\n")
-    pics = "\n<br>\n".join([about, stacks, f'<p align="center">{badges}</p>', milestones, stats_pic])
-    # text, not SVG: links inside an <img> can't be clicked
-    merged = "\n".join(f"- **[{r}]({GH}{r})**, {what}: " + "; ".join(f"{d} ([#{n}]({GH}{r}/pull/{n}))" for n, d in ps)
-                       for r, what, ps in MERGED)
-    research = "\n".join(f"- **{h}.** {d} " + " · ".join(f"[{n}]({u})" for n, u in ls) for h, d, ls in RESEARCH)
+    def img(f, alt):
+        return (f'<picture><source media="(prefers-color-scheme: dark)" srcset="assets/{f}-dark.svg" />'
+                f'<img src="assets/{f}-light.svg" width="100%" align="top" alt="{esc(alt)}" /></picture>')
+    def block(inner, attrs=""):  # a <div> has no margin; align every image to avoid a baseline gap below the panel
+        return f"<div{attrs}>{inner}</div>"
+    linked = [block("<br>".join([img(f"head-{i}", h), *(f'<a href="{esc(r[2])}">{img(r[0], r[1])}</a>' for r in rows)]))
+              for i, (h, rows) in enumerate(panels)]
+    parts = pics.split("\n<br>\n")  # stats, stacks, about, milestones
+    parts.insert(3, block(badges, ' align="center"'))
+    parts[1:1] = linked
+    pics = "\n<br>\n".join(parts).replace("</div>\n<br>", "</div>")
     return f"""<h1 align="center">Javier Rodeiro</h1>
 <p align="center">{esc(HEADLINE)}</p>
 
@@ -436,24 +498,20 @@ def readme(s):
   <a href="mailto:hello@javierrodeiro.com">hello@javierrodeiro.com</a>
 </p>
 
-### Merged in open source
-
-{merged}
-
-### What I work on
-
-{research}
-
 {pics}
 """
 
 
 if __name__ == "__main__":
-    s = stats()
+    s, panels = stats(), link_rows()
     for name, mode in THEMES.items():
         for f, svg in (("stats", stats_svg(s, mode)), ("about", about_svg(mode)),
                        ("milestones", milestones_svg(mode)), ("stacks", stacks_svg(mode))):
             (OUT / f"{f}-{name}.svg").write_text(svg)
+        for i, (h, rows) in enumerate(panels):
+            (OUT / f"head-{i}-{name}.svg").write_text(frame(68, h, t(32, 50, h, 34, mode["ink"], "DI"), mode))
+            for r in rows:
+                (OUT / f"{r[0]}-{name}.svg").write_text(row_svg(r, mode))
         CERT_ROWS[:] = cert_panel(name, mode)
-    (OUT.parent / "README.md").write_text(readme(s))
+    (OUT.parent / "README.md").write_text(readme(s, panels))
     print("ok", s["since"], len(s["years"]), "years")
